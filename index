@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <title>MLB Live Tracker</title>
+
+  <style>
+    body {
+      font-family: Arial;
+      background: #111;
+      color: white;
+      margin: 0;
+      padding: 10px;
+    }
+
+    h2 {
+      text-align: center;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+    }
+
+    th, td {
+      border: 1px solid #444;
+      padding: 6px;
+      text-align: center;
+    }
+
+    th {
+      background: #222;
+    }
+
+    .over {
+      color: #00ffcc;
+      font-weight: bold;
+    }
+  </style>
+</head>
+
+<body>
+
+<h2>MLB LIVE TRACKER</h2>
+
+<table id="mlbTable">
+  <thead>
+    <tr>
+      <th>MATCH</th>
+      <th>STATUS</th>
+      <th>TEAM</th>
+      <th>INNING</th>
+      <th>RUNS</th>
+      <th>BASES</th>
+      <th>OUTS</th>
+      <th>SCORE</th>
+      <th>SIGNAL</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<script>
+
+// =========================
+// 🔥 FETCH SAFE
+// =========================
+async function fetchJSON(url) {
+  try {
+    const res = await fetch(url);
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+// =========================
+// ⚾ BASES
+// =========================
+function getBases(ls) {
+  let f = ls?.offense?.first ? "🟢" : "⚪";
+  let s = ls?.offense?.second ? "🟢" : "⚪";
+  let t = ls?.offense?.third ? "🟢" : "⚪";
+  return `${s}\n${t} ${f}`;
+}
+
+// =========================
+// ⚾ OUTS
+// =========================
+function getOuts(o) {
+  return ["⚪","⚪","⚪"].map((x,i)=> i<o?"⚫":"⚪").join(" ");
+}
+
+// =========================
+// ⚾ EXPECTANCY
+// =========================
+function getRunExpectancy(ls, outs) {
+  let key =
+    (ls.offense?.first ? 1 : 0) +
+    (ls.offense?.second ? 1 : 0) +
+    (ls.offense?.third ? 1 : 0);
+
+  return (key + 1) * (3 - outs) * 0.3;
+}
+
+// =========================
+// 📊 LEVERAGE
+// =========================
+function getLeverage(runners, outs, inning, diff) {
+  let score = 0;
+
+  if (inning >= 7) score += 2;
+  if (inning >= 8) score += 3;
+
+  if (Math.abs(diff) <= 2) score += 3;
+  if (Math.abs(diff) === 0) score += 2;
+
+  if (runners >= 2 && outs <= 1) score += 3;
+
+  return score;
+}
+
+// =========================
+// 🔥 LINEUP POSITION
+// =========================
+function getBatterPosition(box, offenseSide, batterId) {
+
+  let players = box?.teams?.[offenseSide]?.battingOrder || [];
+  let index = players.indexOf(batterId);
+
+  if (index === -1) return 9;
+
+  return index + 1;
+}
+
+// =========================
+// 🔥 SPOT QUALITY
+// =========================
+function getSpotQuality(d) {
+
+  let score = 0;
+
+  if (d.inning < 2 || d.inning > 8) return 0;
+  if (d.inning >= 8 && Math.abs(d.diff) >= 4) return 0;
+
+  score += getRunExpectancy(d.linescore, d.outs) * 5;
+
+  if (d.runners === 1) score += 3;
+  if (d.runners === 2) score += 6;
+  if (d.runners === 3) score += 10;
+
+  if (d.outs === 0) score += 4;
+  if (d.outs === 1) score += 2;
+  if (d.outs === 2) score -= 6;
+
+  if (d.runners >= 2 && d.outs === 0) score += 6;
+  if (d.runners === 3 && d.outs <= 1) score += 10;
+
+  let innings = d.linescore?.innings || [];
+
+  let last3Runs = innings.slice(-3).reduce((sum, i) =>
+    sum + ((i.home?.runs || 0) + (i.away?.runs || 0)), 0
+  );
+
+  let last2Runs = innings.slice(-2).reduce((sum, i) =>
+    sum + ((i.home?.runs || 0) + (i.away?.runs || 0)), 0
+  );
+
+  if (last3Runs >= 3) score += 4;
+  if (last3Runs >= 5) score += 4;
+  if (last2Runs >= 2) score += 3;
+
+  if (d.pitches >= 80) score += 3;
+  if (d.pitches >= 90) score += 5;
+  if (d.pitches >= 100) score += 7;
+
+  if (d.fatigue >= 2) score += 3;
+
+  if (d.whip >= 1.4) score += 4;
+  if (d.whip >= 1.6) score += 5;
+
+  if (d.walkRate >= 0.3) score += 2;
+  if (d.walkRate >= 0.6) score += 4;
+
+  // 🔥 LINEUP BOOST
+  if (d.batterPos <= 3) score += 4;
+  if (d.batterPos <= 5) score += 2;
+  if (d.batterPos >= 7) score -= 2;
+
+  score += getLeverage(d.runners, d.outs, d.inning, d.diff);
+
+  if (d.runners === 0 && d.outs === 2) score -= 8;
+
+  if (score > 30) score = 30;
+  if (score < 0) score = 0;
+
+  return Math.round(score);
+}
+
+// =========================
+// 🎯 SIGNAL
+// =========================
+function getSignal(score, inning){
+  if (inning >= 9) return "";
+  if (score >= 20) return "💎 OVER";
+  return "";
+}
+
+// =========================
+// 🚀 UPDATE
+// =========================
+async function update(){
+
+  const schedule = await fetchJSON("https://statsapi.mlb.com/api/v1/schedule?sportId=1");
+  if (!schedule) return;
+
+  const tbody = document.querySelector("#mlbTable tbody");
+
+  for (const date of schedule.dates){
+
+    for (const game of date.games){
+
+      let status = game.status.detailedState?.toLowerCase() || "";
+
+      if (!status.includes("progress") &&
+          !status.includes("in progress")){
+        continue;
+      }
+
+      let live = await fetchJSON(`https://statsapi.mlb.com/api/v1.1/game/${game.gamePk}/feed/live`);
+      if (!live) continue;
+
+      let ls = live.liveData?.linescore;
+      if (!ls) continue;
+
+      let inning = ls.currentInning || 0;
+      let outs = ls.outs || 0;
+
+      let offenseSide =
+        ls.offense?.team?.id === game.teams.away.team.id
+        ? "away" : "home";
+
+      let team =
+        offenseSide === "away"
+        ? game.teams.away.team.name
+        : game.teams.home.team.name;
+
+      let runners =
+        (ls.offense?.first ? 1 : 0) +
+        (ls.offense?.second ? 1 : 0) +
+        (ls.offense?.third ? 1 : 0);
+
+      let box = live.liveData?.boxscore;
+      let defense = offenseSide === "away" ? "home" : "away";
+
+      let pitcherId = box?.teams?.[defense]?.pitchers?.slice(-1)[0];
+      let p = box?.teams?.[defense]?.players?.["ID" + pitcherId];
+
+      let pitches = p?.stats?.pitching?.numberOfPitches || 0;
+
+      let walks = p?.stats?.pitching?.baseOnBalls || 0;
+      let ip = parseFloat(p?.stats?.pitching?.inningsPitched || "1") || 1;
+      let walkRate = walks / ip;
+
+      let whip = p?.stats?.pitching?.whip || 0;
+
+      let fatigue = pitches > 80 ? 2 : 0;
+
+      let batterId = ls.offense?.batter;
+      let batterPos = getBatterPosition(box, offenseSide, batterId);
+
+      let homeScore = game.teams.home.score || 0;
+      let awayScore = game.teams.away.score || 0;
+
+      let diff =
+        offenseSide === "home"
+        ? homeScore - awayScore
+        : awayScore - homeScore;
+
+      let score = getSpotQuality({
+        inning,
+        outs,
+        runners,
+        pitches,
+        fatigue,
+        whip,
+        walkRate,
+        diff,
+        batterPos,
+        linescore: ls
+      });
+
+      let signal = getSignal(score, inning);
+
+      let rowId = "game-" + game.gamePk;
+      let row = document.getElementById(rowId);
+
+      if (!row) {
+        row = document.createElement("tr");
+        row.id = rowId;
+        tbody.appendChild(row);
+      }
+
+      if (signal) row.classList.add("over");
+      else row.classList.remove("over");
+
+      row.innerHTML = `
+        <td>${game.teams.away.team.name} vs ${game.teams.home.team.name}</td>
+        <td>LIVE</td>
+        <td>${team}</td>
+        <td>${inning} ${(ls.inningHalf==="Top")?"Top":"Bot"}</td>
+        <td>${ls.teams.away.runs} - ${ls.teams.home.runs}</td>
+        <td style="white-space:pre">${getBases(ls)}</td>
+        <td>${getOuts(outs)}</td>
+        <td>${score}</td>
+        <td>${signal}</td>
+      `;
+    }
+  }
+}
+
+// =========================
+// 🔁 LOOP
+// =========================
+setInterval(update, 5000);
+update();
+
+</script>
+
+</body>
+</html>
